@@ -1,47 +1,10 @@
 import "./style.css";
 import { mergeSurveySources, parseImportFiles } from "./csv-import.js";
-import { survey4Preset } from "./survey4-data.js";
 
-const STORAGE_KEY = "survey-report-studio-v3";
-const LEGACY_WORKSPACE_KEY = "survey-report-studio-v2";
+const STORAGE_KEY = "survey-report-studio-v4";
+const LEGACY_WORKSPACE_KEY = "survey-report-studio-v3";
+const OLDER_WORKSPACE_KEY = "survey-report-studio-v2";
 const LEGACY_STORAGE_KEY = "survey-report-studio-v1";
-
-const sample = {
-  id: crypto.randomUUID(),
-  title: "01：問卷一（期初）：學生學前能力分析問卷",
-  distributed: 250,
-  respondents: 229,
-  questions: [
-    {
-      id: crypto.randomUUID(),
-      text: "您的性別是？",
-      options: [
-        { id: crypto.randomUUID(), label: "男", value: 120 },
-        { id: crypto.randomUUID(), label: "女", value: 108 },
-      ],
-    },
-    {
-      id: crypto.randomUUID(),
-      text: "您平均每天有多少時間上網？",
-      options: [
-        { id: crypto.randomUUID(), label: "2 小時以下", value: 11 },
-        { id: crypto.randomUUID(), label: "2–5 小時", value: 70 },
-        { id: crypto.randomUUID(), label: "5–10 小時", value: 66 },
-        { id: crypto.randomUUID(), label: "10 小時以上", value: 81 },
-      ],
-    },
-    {
-      id: crypto.randomUUID(),
-      text: "您最常使用的社群軟體是哪一個？",
-      options: [
-        { id: crypto.randomUUID(), label: "Facebook", value: 55 },
-        { id: crypto.randomUUID(), label: "Line", value: 43 },
-        { id: crypto.randomUUID(), label: "Instagram", value: 102 },
-        { id: crypto.randomUUID(), label: "其他", value: 24 },
-      ],
-    },
-  ],
-};
 
 let workspace = loadWorkspace();
 let state = activeDocument();
@@ -50,77 +13,75 @@ let exportBusy = false;
 let draggedQuestionId = null;
 
 const app = document.querySelector("#app");
+saveState();
 
 function normalizeDocument(document) {
   return {
     ...document,
     id: document.id || crypto.randomUUID(),
-    title: document.title || "未命名問卷",
+    title: typeof document.title === "string" ? document.title : "",
     distributed: Number.isFinite(Number(document.distributed)) ? Math.max(0, Math.round(Number(document.distributed))) : 0,
     respondents: Number.isFinite(Number(document.respondents)) ? Math.max(0, Math.round(Number(document.respondents))) : 0,
     questions: Array.isArray(document.questions) ? document.questions : [],
   };
 }
 
-function presetDocument(preset) {
+function blankDocument() {
   return {
     id: crypto.randomUUID(),
-    presetKey: preset.presetKey,
-    presetVersion: preset.presetVersion,
-    title: preset.title,
-    distributed: preset.distributed,
-    respondents: preset.respondents,
-    importReport: structuredClone(preset.importReport),
-    questions: preset.questions.map((question) => ({
-      id: crypto.randomUUID(),
-      text: question.text,
-      options: question.options.map(([label, value]) => ({ id: crypto.randomUUID(), label, value })),
-    })),
+    title: "",
+    distributed: 0,
+    respondents: 0,
+    questions: [],
   };
 }
 
-function withSurvey4Preset(documents) {
-  const existingIndex = documents.findIndex((document) => document.presetKey === survey4Preset.presetKey);
-  if (existingIndex < 0) {
-    documents.push(presetDocument(survey4Preset));
-  } else if (numberValue(documents[existingIndex].presetVersion) < survey4Preset.presetVersion) {
-    const replacement = presetDocument(survey4Preset);
-    replacement.id = documents[existingIndex].id;
-    documents[existingIndex] = replacement;
+function isLegacySample(document) {
+  const sampleQuestions = ["您的性別是？", "您平均每天有多少時間上網？", "您最常使用的社群軟體是哪一個？"];
+  return (
+    document.title === "01：問卷一（期初）：學生學前能力分析問卷" &&
+    numberValue(document.distributed) === 250 &&
+    numberValue(document.respondents) === 229 &&
+    document.questions?.length === sampleQuestions.length &&
+    document.questions.every((question, index) => question.text === sampleQuestions[index])
+  );
+}
+
+function withoutBuiltInDocuments(documents) {
+  return documents
+    .map(normalizeDocument)
+    .filter((document) => document.presetKey !== "survey4-2026-merged" && !isLegacySample(document));
+}
+
+function workspaceFromSaved(saved) {
+  if (!saved?.documents?.length) return null;
+  const documents = withoutBuiltInDocuments(saved.documents);
+  if (!documents.length) {
+    const document = blankDocument();
+    return { activeId: document.id, documents: [document] };
   }
-  return documents;
+  return {
+    activeId: documents.some((document) => document.id === saved.activeId) ? saved.activeId : documents[0].id,
+    documents,
+  };
 }
 
 function loadWorkspace() {
-  try {
-    const saved = JSON.parse(localStorage.getItem(STORAGE_KEY));
-    if (saved?.documents?.length) {
-      const documents = withSurvey4Preset(saved.documents.map(normalizeDocument));
-      return {
-        activeId: documents.some((document) => document.id === saved.activeId) ? saved.activeId : documents[0].id,
-        documents,
-      };
-    }
-  } catch {}
-  try {
-    const saved = JSON.parse(localStorage.getItem(LEGACY_WORKSPACE_KEY));
-    if (saved?.documents?.length) {
-      const documents = withSurvey4Preset(saved.documents.map(normalizeDocument));
-      return {
-        activeId: documents.some((document) => document.id === saved.activeId) ? saved.activeId : documents[0].id,
-        documents,
-      };
-    }
-  } catch {}
+  for (const key of [STORAGE_KEY, LEGACY_WORKSPACE_KEY, OLDER_WORKSPACE_KEY]) {
+    try {
+      const workspace = workspaceFromSaved(JSON.parse(localStorage.getItem(key)));
+      if (workspace) return workspace;
+    } catch {}
+  }
   try {
     const legacy = JSON.parse(localStorage.getItem(LEGACY_STORAGE_KEY));
     if (legacy?.questions?.length) {
       const document = normalizeDocument(legacy);
-      return { activeId: document.id, documents: withSurvey4Preset([document]) };
+      if (!isLegacySample(document)) return { activeId: document.id, documents: [document] };
     }
   } catch {}
-  const document = normalizeDocument(structuredClone(sample));
-  return { activeId: document.id, documents: withSurvey4Preset([document]) };
+  const document = blankDocument();
+  return { activeId: document.id, documents: [document] };
 }
 
 function activeDocument() {
@@ -132,23 +93,7 @@ function saveState() {
 }
 
 function createDocument() {
-  const number = workspace.documents.length + 1;
-  return {
-    id: crypto.randomUUID(),
-    title: `問卷 ${number}`,
-    distributed: 0,
-    respondents: 0,
-    questions: [
-      {
-        id: crypto.randomUUID(),
-        text: "新題目",
-        options: [
-          { id: crypto.randomUUID(), label: "選項一", value: 0 },
-          { id: crypto.randomUUID(), label: "選項二", value: 0 },
-        ],
-      },
-    ],
-  };
+  return blankDocument();
 }
 
 function duplicateDocument(document) {
@@ -480,7 +425,7 @@ function render(options = {}) {
                 ${workspace.documents
                   .map(
                     (document, index) =>
-                      `<option value="${document.id}" ${document.id === workspace.activeId ? "selected" : ""}>${String(index + 1).padStart(2, "0")} · ${escapeHtml(document.title)}</option>`,
+                      `<option value="${document.id}" ${document.id === workspace.activeId ? "selected" : ""}>${String(index + 1).padStart(2, "0")} · ${escapeHtml(document.title || "未命名問卷")}</option>`,
                   )
                   .join("")}
               </select>
